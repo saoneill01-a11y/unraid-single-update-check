@@ -27,3 +27,7 @@ Click a container's icon on the Docker page or the Dashboard, then choose **Chec
 2. Add the new version's notes to `CHANGES` in `build.js`.
 3. Run `node build.js 2027.01.15`, using the release date as the version. For a second release on the same day, add a letter: `2027.01.15a`.
 4. Commit and push to `main`. Unraid offers the update the next time it checks for plugin updates.
+
+## License
+
+[MIT](LICENSE)
