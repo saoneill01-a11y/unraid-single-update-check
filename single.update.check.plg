@@ -1,0 +1,186 @@
+<?xml version='1.0' standalone='yes'?>
+<PLUGIN name="single.update.check" author="Sean" version="2026.12.22" min="6.12.0" icon="search"
+  pluginURL="https://raw.githubusercontent.com/saoneill01-a11y/unraid-single-update-check/main/single.update.check.plg"
+  support="https://github.com/saoneill01-a11y/unraid-single-update-check/issues">
+
+<CHANGES>
+### 2026.12.22
+- First version.
+</CHANGES>
+
+<!-- Unraid never overwrites an existing file, so clear out any older version first. -->
+<FILE Run="/bin/bash">
+<INLINE>rm -rf /usr/local/emhttp/plugins/single.update.check</INLINE>
+</FILE>
+
+<FILE Name="/usr/local/emhttp/plugins/single.update.check/single.update.check.page" Mode="0644">
+<INLINE><![CDATA[
+Menu="Buttons"
+Title="Single Update Check"
+Link="single-update-check"
+Cond="is_file('/var/run/dockerd.pid')"
+---
+<script src="<?autov('/plugins/single.update.check/javascript/check.js')?>"></script>
+]]></INLINE>
+</FILE>
+
+<FILE Name="/usr/local/emhttp/plugins/single.update.check/README.md" Mode="0644">
+<INLINE><![CDATA[
+**Single Update Check**
+
+Adds "Check for update" to each container's menu, so you can check one container without checking them all.
+]]></INLINE>
+</FILE>
+
+<FILE Name="/usr/local/emhttp/plugins/single.update.check/javascript/check.js" Mode="0644">
+<INLINE><![CDATA[
+/* Single Update Check: adds "Check for update" to each Docker container's menu. */
+(function ($) {
+  var ENDPOINT = '/plugins/single.update.check/include/check.php';
+
+  function tr(text) {
+    return typeof window._ === 'function' ? window._(text) : text;
+  }
+
+  function show(title, text, type) {
+    if (typeof window.swal === 'function') window.swal({title: title, text: text, type: type});
+    else window.alert(title + '\n' + text);
+  }
+
+  function refresh() {
+    if (typeof window.loadlist === 'function') window.loadlist();
+  }
+
+  function check(container, selector) {
+    // The Version cell only exists on the Docker page, not on the Dashboard.
+    var cell = $(selector).closest('tr').find('.updatecolumn');
+    var before = cell.html();
+    cell.html('<span style="color:#267CA8"><i class="fa fa-refresh fa-spin"></i> ' + tr('checking') + '...</span>');
+
+    $.ajax({url: ENDPOINT, type: 'POST', data: {container: container}, dataType: 'json'})
+      .done(function (reply) {
+        if (reply.error) {
+          cell.html(before);
+          show(container, reply.error, 'error');
+          return;
+        }
+        refresh();
+        if (reply.status === 'unknown') {
+          show(container, tr('Could not find out whether an update is available.'), 'warning');
+        } else if (!cell.length || !reply.managed) {
+          // Unraid has nowhere to show the result here, so say it.
+          var ready = reply.status === 'update';
+          show(container, tr(ready ? 'An update is available.' : 'Up to date.'), ready ? 'info' : 'success');
+        }
+      })
+      .fail(function () {
+        cell.html(before);
+        show(container, tr('The update check failed. Reload the page and try again.'), 'error');
+      });
+  }
+
+  function addItem(opts, container, selector) {
+    var item = {text: tr('Check for update'), icon: 'fa-search', action: function (e) {
+      e.preventDefault();
+      check(container, selector);
+    }};
+    var update = -1, control = -1;
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i].icon === 'fa-cloud-download' && update < 0) update = i;
+      if (/^fa-(play|stop)$/.test(opts[i].icon || '') && control < 0) control = i;
+    }
+    if (update >= 0) opts.splice(update + 1, 0, item);
+    else if (control >= 0) opts.splice(control, 0, item, {divider: true});
+    else opts.push({divider: true}, item);
+  }
+
+  $(function () {
+    var original = window.addDockerContainerContext;
+    if (typeof original !== 'function' || !window.context || typeof window.context.attach !== 'function') return;
+
+    // Unraid builds the menu and hands it to context.attach. Step in for just that call,
+    // so none of Unraid's own menu code has to be copied here.
+    window.addDockerContainerContext = function (container) {
+      var menu = window.context, attach = menu.attach;
+      menu.attach = function (selector, opts) {
+        if (Array.isArray(opts)) addItem(opts, container, selector);
+        return attach.apply(menu, arguments);
+      };
+      try {
+        return original.apply(this, arguments);
+      } finally {
+        menu.attach = attach;
+      }
+    };
+  });
+})(jQuery);
+]]></INLINE>
+</FILE>
+
+<FILE Name="/usr/local/emhttp/plugins/single.update.check/include/check.php" Mode="0644">
+<INLINE><![CDATA[
+<?php
+/* Single Update Check: checks a single container's image for an update. */
+ob_start(); // keep stray PHP notices from Unraid's code out of the JSON reply
+$docroot = $docroot ?? ($_SERVER['DOCUMENT_ROOT'] ?: '/usr/local/emhttp');
+require_once "$docroot/plugins/dynamix.docker.manager/include/DockerClient.php";
+require_once "$docroot/webGui/include/Wrappers.php";
+
+function reply($data) {
+  ob_end_clean();
+  header('Content-Type: application/json');
+  exit(json_encode($data));
+}
+
+// Unraid verifies its CSRF token on POST requests only.
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+  http_response_code(405);
+  reply(['error' => 'POST required']);
+}
+
+$name = $_POST['container'] ?? '';
+$containers = (new DockerClient())->getDockerContainers();
+$target = null;
+foreach ($containers as $ct) {
+  if ($ct['Name'] === $name) {$target = $ct; break;}
+}
+if (!$target) reply(['error' => 'Container not found']);
+
+// Checking while offline would replace the last known status with "not available".
+if (function_exists('check_network_connectivity') && !check_network_connectivity()) {
+  reply(['error' => 'No network connection']);
+}
+
+// Unraid reads the status file, contacts the registry, then writes the file back.
+// Take turns, so two checks at once can't overwrite each other's result.
+$lock = fopen('/tmp/single.update.check.lock', 'c');
+if ($lock) flock($lock, LOCK_EX);
+
+$image = $target['Image'];
+$updater = new DockerUpdate();
+$updater->reloadUpdateStatus($image);
+$current = $updater->getUpdateStatus($image); // true, false, or null when unknown
+
+// The Docker page shows a cached copy of the status, so refresh that as well.
+$info = DockerUtil::loadJSON($dockerManPaths['webui-info']);
+foreach ($containers as $ct) {
+  if ($ct['Image'] === $image && isset($info[$ct['Name']])) {
+    $info[$ct['Name']]['updated'] = var_export($current, true);
+  }
+}
+DockerUtil::saveJSON($dockerManPaths['webui-info'], $info);
+if ($lock) fclose($lock);
+
+reply([
+  'status'  => $current === null ? 'unknown' : ($current ? 'current' : 'update'),
+  // Unraid 7 only shows update status for containers it created itself.
+  'managed' => !array_key_exists('Manager', $target) || $target['Manager'] === 'dockerman',
+]);
+]]></INLINE>
+</FILE>
+
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>rm -rf /usr/local/emhttp/plugins/single.update.check /tmp/single.update.check.lock</INLINE>
+</FILE>
+
+</PLUGIN>

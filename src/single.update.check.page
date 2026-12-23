@@ -1,0 +1,6 @@
+Menu="Buttons"
+Title="Single Update Check"
+Link="single-update-check"
+Cond="is_file('/var/run/dockerd.pid')"
+---
+<script src="<?autov('/plugins/single.update.check/javascript/check.js')?>"></script>
