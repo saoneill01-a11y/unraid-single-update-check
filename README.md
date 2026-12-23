@@ -2,6 +2,8 @@
 
 An Unraid plugin that adds **Check for update** to each Docker container's menu, so you can check one container without checking them all.
 
+On the author's server, checking every container takes about 20 seconds. Checking one takes about 1 second.
+
 ## Install
 
 In Unraid, go to **Plugins → Install Plugin**, paste this address, and click **Install**:
@@ -11,6 +13,8 @@ https://raw.githubusercontent.com/saoneill01-a11y/unraid-single-update-check/mai
 ```
 
 Requires Unraid 6.12 or later.
+
+Confirmed working on Unraid 7.4.1. If you use another version, please [report any problems](https://github.com/saoneill01-a11y/unraid-single-update-check/issues) and include your Unraid version.
 
 ## Use
 
